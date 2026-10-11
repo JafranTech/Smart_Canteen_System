@@ -25,28 +25,35 @@ const STATUS_LABELS = {
 }
 
 // ─── Sub-component: Analytics Strip ──────────────────────────
-function AnalyticsStrip({ orders }) {
+function AnalyticsStrip({ orders = [] }) {
   const now = new Date()
 
   const thisMonthCount = useMemo(() => {
-    return orders.filter(o =>
-      isSameMonth(new Date(o.created_at), now) &&
-      isSameYear(new Date(o.created_at), now)
-    ).length
+    if (!Array.isArray(orders)) return 0
+    return orders.filter(o => {
+      if (!o?.created_at) return false
+      try {
+        const d = new Date(o.created_at)
+        return !isNaN(d.getTime()) && isSameMonth(d, now) && isSameYear(d, now)
+      } catch {
+        return false
+      }
+    }).length
   }, [orders]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const totalSpent = useMemo(() => {
+    if (!Array.isArray(orders)) return 0
     return orders
-      .filter(o => o.status === 'collected')
-      .reduce((sum, o) => sum + Number(o.total_amount), 0)
+      .filter(o => o?.status === 'collected')
+      .reduce((sum, o) => sum + (Number(o?.total_amount) || 0), 0)
   }, [orders])
 
-  const formattedSpent = `₹${totalSpent.toLocaleString('en-IN')}`
+  const formattedSpent = `₹${(totalSpent || 0).toLocaleString('en-IN')}`
 
   return (
     <div className="grid grid-cols-3 gap-2 mb-4">
       <div className="bg-gray-50 border border-gray-100 rounded-xl p-2 text-center">
-        <p className="font-black text-sm text-gray-900">{orders.length}</p>
+        <p className="font-black text-sm text-gray-900">{orders?.length || 0}</p>
         <p className="text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">Total</p>
       </div>
       <div className="bg-gray-50 border border-gray-100 rounded-xl p-2 text-center">
@@ -67,11 +74,13 @@ function MonthFilter({ selectedMonth, onSelect }) {
   const chips = [{ label: 'All', value: null }]
 
   for (let i = 0; i < 6; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
-    chips.push({
-      label: format(d, 'MMM yyyy'),
-      value: startOfMonth(d).toISOString(),
-    })
+    try {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+      chips.push({
+        label: format(d, 'MMM yyyy'),
+        value: startOfMonth(d).toISOString(),
+      })
+    } catch {}
   }
 
   return (
@@ -97,21 +106,38 @@ function MonthFilter({ selectedMonth, onSelect }) {
 // ─── Sub-component: Order Card ────────────────────────────────
 function OrderCard({ order, onClose }) {
   const navigate = useNavigate()
+  if (!order) return null
+
   const EIGHT_HOURS_MS = 8 * 60 * 60 * 1000
-  const isExpired = (order.status === 'paid' || order.status === 'ready') && (Date.now() - new Date(order.created_at).getTime() > EIGHT_HOURS_MS)
+  let isExpired = false
+  try {
+    const orderTime = order.created_at ? new Date(order.created_at).getTime() : NaN
+    if (!isNaN(orderTime)) {
+      isExpired = (order.status === 'paid' || order.status === 'ready') && (Date.now() - orderTime > EIGHT_HOURS_MS)
+    }
+  } catch {}
 
   const statusColor = isExpired ? 'bg-gray-100 text-gray-500' : (STATUS_COLORS[order.status] || 'bg-gray-100 text-gray-700')
-  const statusLabel = isExpired ? 'Expired' : (STATUS_LABELS[order.status] || order.status)
-  const date = format(new Date(order.created_at), 'dd MMM yyyy')
-  const shortId = order.id.slice(0, 8).toUpperCase()
+  const statusLabel = isExpired ? 'Expired' : (STATUS_LABELS[order.status] || order.status || 'Order')
+
+  let date = '—'
+  try {
+    if (order.created_at) {
+      const d = new Date(order.created_at)
+      if (!isNaN(d.getTime())) {
+        date = format(d, 'dd MMM yyyy')
+      }
+    }
+  } catch {}
+
+  const shortId = order.id ? String(order.id).slice(0, 8).toUpperCase() : 'ORDER'
   const canViewQR = !isExpired && (order.status === 'paid' || order.status === 'ready') && order.qr_token
 
   const itemLine = order.order_items
-    ?.map(i => `${i.quantity}x ${i.menu_items?.name || 'Item'}`)
+    ?.map(i => `${i?.quantity || 1}x ${i?.menu_items?.name || 'Item'}`)
     .join(', ') || '—'
 
   const handleViewQR = () => {
-    // Write order ID and token first, then navigate
     if (order.id) localStorage.setItem('latest_order_id', order.id)
     if (order.qr_token) localStorage.setItem('latest_qr_token', order.qr_token)
     navigate('/student/qr')
@@ -133,7 +159,7 @@ function OrderCard({ order, onClose }) {
       <p className="text-xs text-gray-500 line-clamp-1 mb-2">{itemLine}</p>
       <div className="flex items-center justify-between">
         <span className="text-sm font-black text-imperial">
-          ₹{Number(order.total_amount).toFixed(2)}
+          ₹{(Number(order.total_amount) || 0).toFixed(2)}
         </span>
         {canViewQR && (
           <button
@@ -157,18 +183,28 @@ function OrdersSection({ userId, isOpen, onClose }) {
   const { data: orders, isLoading, error } = useOrderHistory(activeUserId)
 
   const filteredOrders = useMemo(() => {
-    if (!orders) return []
+    if (!orders || !Array.isArray(orders)) return []
     if (!selectedMonth) return orders
-    const month = new Date(selectedMonth)
-    return orders.filter(o =>
-      isSameMonth(new Date(o.created_at), month) &&
-      isSameYear(new Date(o.created_at), month)
-    )
+    try {
+      const month = new Date(selectedMonth)
+      return orders.filter(o => {
+        if (!o?.created_at) return false
+        const d = new Date(o.created_at)
+        return !isNaN(d.getTime()) && isSameMonth(d, month) && isSameYear(d, month)
+      })
+    } catch {
+      return orders
+    }
   }, [orders, selectedMonth])
 
   const selectedLabel = useMemo(() => {
     if (!selectedMonth) return null
-    return format(new Date(selectedMonth), 'MMM yyyy')
+    try {
+      const d = new Date(selectedMonth)
+      return !isNaN(d.getTime()) ? format(d, 'MMM yyyy') : null
+    } catch {
+      return null
+    }
   }, [selectedMonth])
 
   return (

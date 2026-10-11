@@ -6,6 +6,9 @@ import { AuthProvider } from './context/AuthContext.jsx'
 import { CartProvider } from './context/CartContext.jsx'
 import App from './App.jsx'
 import './styles/globals.css'
+import { registerSW } from 'virtual:pwa-register'
+
+registerSW({ immediate: true })
 
 // ─── Global Error Boundary ───────────────────────────────────
 class ErrorBoundary extends Component {
@@ -73,9 +76,6 @@ class ErrorBoundary extends Component {
     )
   }
 }
-import { registerSW } from 'virtual:pwa-register'
-
-registerSW({ immediate: true })
 
 // ─── React Query Client ──────────────────────────────────────
 const queryClient = new QueryClient({
