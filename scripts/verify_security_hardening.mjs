@@ -151,21 +151,34 @@ async function runVerification() {
       insErr ? insErr.message : `status=${inserted?.status}, payment_id=${inserted?.razorpay_payment_id}`
     )
 
-    // 5. Student direct update on orders blocked
-    const { error: updErr } = await studentClient
+    // 5. Student direct update on orders blocked (0 rows updated or RLS error)
+    const { data: updRows, error: updErr } = await studentClient
       .from('orders')
       .update({ status: 'paid' })
       .eq('id', probeOrderId)
+      .select()
+    const updateBlocked = Boolean(updErr) || !updRows || updRows.length === 0
     assertCheck(
       'Student cannot update order status directly',
-      Boolean(updErr),
-      updErr ? `Blocked: ${updErr.message}` : 'Unexpectedly allowed update'
+      updateBlocked,
+      updErr ? `Blocked: ${updErr.message}` : `0 rows updated (RLS blocked)`
     )
     const { data: afterUpd } = await studentClient.from('orders').select('status').eq('id', probeOrderId).single()
     assertCheck(
       'Order status remained pending after update attempt',
       afterUpd?.status === 'pending',
       `status=${afterUpd?.status}`
+    )
+
+    // 5b. Student cannot self-promote role in profiles
+    const { error: roleUpdErr } = await studentClient
+      .from('profiles')
+      .update({ role: 'admin' })
+      .eq('id', studentId)
+    assertCheck(
+      'Student blocked from self-promoting profiles.role',
+      Boolean(roleUpdErr),
+      roleUpdErr ? `Blocked: ${roleUpdErr.message}` : 'Unexpectedly allowed role update'
     )
 
     // 6. Student cannot call verify-qr or deliver_scanned_order
