@@ -63,15 +63,31 @@ export default function CheckoutPage() {
     try {
       setIsProcessing(true)
 
+      // 0. Ensure a valid live auth session exists (fixes stale multi-tab sessions)
+      const { data: sessionData } = await supabase.auth.getSession()
+      let activeSession = sessionData?.session
+      if (!activeSession) {
+        const { data: refreshed } = await supabase.auth.refreshSession()
+        activeSession = refreshed?.session
+      }
+      if (!activeSession?.access_token) {
+        toast.error('Your session expired. Please log in again.')
+        setIsPaymentModalOpen(false)
+        setIsProcessing(false)
+        navigate('/login')
+        return
+      }
+
       // 1. Load Razorpay SDK
       const scriptLoaded = await loadRazorpayScript()
       if (!scriptLoaded) {
         throw new Error('Failed to load Razorpay SDK. Please check your internet connection.')
       }
 
-      // 2. Create Razorpay order via Edge Function
+      // 2. Create Razorpay order via Edge Function (send ONLY item IDs & quantities; server prices from DB)
+      const authoritativePayload = items.map((i) => ({ id: i.id, quantity: i.quantity }))
       const { data: orderData, error: orderErr } = await supabase.functions.invoke('create-razorpay-order', {
-        body: { totalAmount: totalPrice },
+        body: { items: authoritativePayload },
       })
 
       if (orderErr || !orderData?.razorpay_order_id) {
@@ -87,6 +103,10 @@ export default function CheckoutPage() {
       }
 
       const razorpayKey = orderData.key_id || import.meta.env.VITE_RAZORPAY_KEY_ID
+
+      if (orderData.totalAmount && Math.abs(Number(orderData.totalAmount) - Number(totalPrice)) > 0.01) {
+        toast(`Menu prices updated — charging current total ₹${Number(orderData.totalAmount).toFixed(2)}`, { icon: 'ℹ️' })
+      }
 
       // 3. Configure Razorpay Checkout options
       const options = {
@@ -105,26 +125,29 @@ export default function CheckoutPage() {
         },
         handler: async function (response) {
           try {
-            // 4. Verify Payment Signature & Create Order on Server
+            // 4. Verify Payment Signature & Create Order on Server (server binds payment to session)
             const { data: verifyData, error: verifyErr } = await supabase.functions.invoke('verify-razorpay-payment', {
               body: {
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_payment_id: response.razorpay_payment_id,
                 razorpay_signature: response.razorpay_signature,
-                cartItems: items,
-                totalAmount: totalPrice,
               },
             })
 
             if (verifyErr || !verifyData?.success) {
               let errMsg = verifyData?.error || verifyErr?.message || 'Payment signature verification failed.'
+              let isServerRejection = false
               if (verifyErr && verifyErr.context) {
                 try {
+                  const status = verifyErr.context.status
+                  if (status >= 400 && status < 500) isServerRejection = true
                   const body = await verifyErr.context.json()
                   if (body?.error) errMsg = body.error
                 } catch {}
               }
-              throw new Error(errMsg)
+              const err = new Error(errMsg)
+              err.isServerRejection = isServerRejection
+              throw err
             }
 
             // Save order ID and QR token for realtime display and offline access
@@ -140,7 +163,14 @@ export default function CheckoutPage() {
             navigate('/student/qr')
           } catch (verifyError) {
             console.error('Verification error:', verifyError)
-            toast.error(verifyError.message || 'Payment verification failed.')
+            if (!verifyError.isServerRejection) {
+              // Network drop after payment succeeded on Razorpay — webhook handles recovery
+              clearCart()
+              toast('Payment received. Syncing your order in History...', { icon: '⏳', duration: 5000 })
+              navigate('/student/history')
+            } else {
+              toast.error(verifyError.message || 'Payment verification failed.')
+            }
           } finally {
             setIsProcessing(false)
             setIsPaymentModalOpen(false)

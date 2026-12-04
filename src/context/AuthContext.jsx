@@ -33,9 +33,22 @@ export function AuthProvider({ children }) {
       }
     )
 
+    // Sync cross-tab sign-outs / session switches via storage events
+    const handleStorage = (e) => {
+      if (e.key && e.key.includes('auth-token')) {
+        supabase.auth.getSession().then(({ data: { session } }) => {
+          if (mounted) {
+            setUser(session?.user ?? null)
+          }
+        })
+      }
+    }
+    window.addEventListener('storage', handleStorage)
+
     return () => {
       mounted = false
       subscription.unsubscribe()
+      window.removeEventListener('storage', handleStorage)
     }
   }, [])
 

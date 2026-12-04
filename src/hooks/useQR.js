@@ -13,14 +13,26 @@ export function useQR() {
         return { valid: false, reason: 'invalid_qr' }
       }
 
-      // Invoke server-side Edge Function for secure verification and fraud logging
+      // Invoke server-side Edge Function for secure verification, atomic scan-lock, and fraud logging
       const { data, error } = await supabase.functions.invoke('verify-qr', {
         body: { token: trimmed, staffId },
       })
 
       if (error) {
+        let parsed = data
+        if (!parsed && error.context) {
+          try {
+            parsed = await error.context.json()
+          } catch {}
+        }
         console.error('[useQR] verify-qr function error:', error)
-        return { valid: false, reason: data?.reason || 'invalid_qr' }
+        return {
+          valid: false,
+          reason: parsed?.reason || 'invalid_qr',
+          message: parsed?.message,
+          lockedByName: parsed?.lockedByName,
+          order: parsed?.order,
+        }
       }
 
       return data || { valid: false, reason: 'invalid_qr' }
@@ -35,22 +47,20 @@ export function useQR() {
   const deliverOrder = useCallback(async (orderId) => {
     setIsDelivering(true)
     try {
-      // Update status to 'collected' and qr_scanned_count to 1
-      const { data, error } = await supabase
-        .from('orders')
-        .update({ 
-          status: 'collected', 
-          qr_scanned_count: 1 
-        })
-        .eq('id', orderId)
-        .select()
-        .single()
+      // Atomic server-side transition via Postgres RPC
+      const { data, error } = await supabase.rpc('deliver_scanned_order', {
+        p_order_id: orderId,
+      })
 
       if (error) {
         throw new Error(error.message)
       }
 
-      return data
+      if (!data?.ok) {
+        throw new Error(data?.message || 'Unable to confirm delivery.')
+      }
+
+      return data.order
     } catch (err) {
       console.error('[useQR] deliverOrder failed:', err)
       throw new Error(err.message || 'Something went wrong finishing delivery.')
@@ -59,5 +69,22 @@ export function useQR() {
     }
   }, [])
 
-  return { verifyQR, deliverOrder, isVerifying, isDelivering }
+  const releaseScanLock = useCallback(async (orderId) => {
+    if (!orderId) return false
+    try {
+      const { data, error } = await supabase.rpc('release_qr_scan_lock', {
+        p_order_id: orderId,
+      })
+      if (error) {
+        console.warn('[useQR] releaseScanLock warning:', error.message)
+        return false
+      }
+      return Boolean(data)
+    } catch (err) {
+      console.warn('[useQR] releaseScanLock failed:', err)
+      return false
+    }
+  }, [])
+
+  return { verifyQR, deliverOrder, releaseScanLock, isVerifying, isDelivering }
 }

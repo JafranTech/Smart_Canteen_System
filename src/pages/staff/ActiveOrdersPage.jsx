@@ -61,7 +61,7 @@ export default function ActiveOrdersPage() {
         .from('orders')
         .select(`
           *,
-          profiles (name, college_id),
+          profiles:student_id (name, college_id),
           order_items (quantity, menu_items (name))
         `)
         .in('status', ['paid', 'ready'])
